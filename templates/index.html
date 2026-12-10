@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>News Pulse</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <header class="nav">
+    <div class="brand">News Pulse</div>
+    <div class="user-pill">
+      <span class="pill">Page {{ page + 1 }}{% if total_pages %}/{{ total_pages }}{% endif %}</span>
+      {% if user_id %}
+        User: <span class="pill">{{ user_id }}</span>
+      {% else %}
+        <span class="pill warning">Add ?user_id=YOUR_ID to the URL to start tracking</span>
+      {% endif %}
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <h1>Today's News Briefing</h1>
+        <p class="lede">
+          Click any card to read the full brief. Your reading patterns help personalize future recommendations.
+        </p>
+      </div>
+      <div class="glow"></div>
+    </section>
+
+    {% if news_items %}
+      <section class="grid">
+        {% for item in news_items %}
+          <article
+            class="card"
+            id="card-{{ item.id }}"
+            data-story-id="{{ item.id }}"
+            data-track-zone="card"
+            data-track-ancestor="card"
+            data-track-id="card"
+          >
+            {% if show_outlets and item.outlet %}
+              <div class="source-row" data-track-zone="outlet" data-track-id="outlet-row">
+                <div class="source-logo">
+                  <img src="{{ url_for('static', filename=item.outlet.logo) }}" alt="{{ item.outlet.name }}" />
+                </div>
+                <div class="source-name">{{ item.outlet.name }}</div>
+              </div>
+            {% endif %}
+            <div class="eyebrow" data-track-zone="section" data-track-id="section">
+              {{ item.section or "News" }}
+            </div>
+            <h2 data-track-zone="headline" data-track-id="headline">{{ item.title }}</h2>
+            <button class="cta" data-track-zone="cta" data-track-id="open-brief" data-story-id="{{ item.id }}" data-story-summary="{{ item.summary|e }}">
+              Open brief &rarr;
+            </button>
+          </article>
+        {% endfor %}
+      </section>
+    {% else %}
+      <div class="empty">No stories available. Add a user_id parameter to the URL to see your personalized feed.</div>
+    {% endif %}
+  </main>
+
+  <div class="modal" data-modal>
+    <div class="modal-content">
+      <button class="close" data-close>&times;</button>
+      <h3 data-modal-title>Headline</h3>
+      <p data-modal-body>Story details here.</p>
+    </div>
+  </div>
+
+  <script>
+    const userId = "{{ user_id or '' }}";
+    const page = Number("{{ page }}");
+    const totalPages = Number("{{ total_pages }}");
+    const modal = document.querySelector("[data-modal]");
+    const modalTitle = document.querySelector("[data-modal-title]");
+    const modalBody = document.querySelector("[data-modal-body]");
+    const closeBtn = document.querySelector("[data-close]");
+    let openSession = null;
+    let isAutoRefreshing = false;
+    const pageLoadedAt = new Date();
+    const MODAL_STORAGE_KEY = "newspulse_persisted_modal";
+    const mouseBuffer = [];
+    const MOUSE_BATCH_SIZE = 40;
+    const MOUSE_FLUSH_INTERVAL = 5000;
+    const MOUSE_SAMPLE_INTERVAL = 20;
+    let lastMouseSampleAt = 0;
+
+    // Random refresh time between 35-40 seconds
+    const refreshDelay = Math.floor(Math.random() * 5000) + 35000;
+
+    // Check for persisted modal from previous page
+    const restorePersistedModal = () => {
+      const stored = sessionStorage.getItem(MODAL_STORAGE_KEY);
+      if (!stored) return;
+
+      try {
+        const data = JSON.parse(stored);
+        // Restore modal with original tracking time and page
+        openSession = {
+          itemId: data.itemId,
+          openedAt: new Date(data.openedAt),
+          openedOnPage: data.openedOnPage,
+          headline: data.headline,
+          summary: data.summary,
+        };
+        modalTitle.textContent = data.headline;
+        modalBody.textContent = data.summary;
+        modal.classList.add("open");
+        // Clear storage after restoring
+        sessionStorage.removeItem(MODAL_STORAGE_KEY);
+      } catch (e) {
+        sessionStorage.removeItem(MODAL_STORAGE_KEY);
+      }
+    };
+
+    // Persist modal state for next page
+    const persistModalForRefresh = () => {
+      if (!openSession) return;
+      const data = {
+        itemId: openSession.itemId,
+        openedAt: openSession.openedAt.toISOString(),
+        openedOnPage: openSession.openedOnPage,
+        headline: modalTitle.textContent,
+        summary: modalBody.textContent,
+      };
+      sessionStorage.setItem(MODAL_STORAGE_KEY, JSON.stringify(data));
+    };
+
+    // Restore modal on page load
+    restorePersistedModal();
+
+    // Track page view time and auto-advance
+    if (userId && page < totalPages - 1) {
+      setTimeout(() => {
+        isAutoRefreshing = true;
+        const refreshedAt = new Date();
+        const durationMs = refreshedAt - pageLoadedAt;
+
+        // If modal is open, persist it for the next page (don't track yet)
+        if (openSession) {
+          persistModalForRefresh();
+        }
+        flushMouseBuffer(true);
+
+        // Record page refresh time
+        fetch("/api/track_page", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            user_id: userId,
+            page: page,
+            loaded_at: pageLoadedAt.toISOString(),
+            refreshed_at: refreshedAt.toISOString(),
+            duration_ms: durationMs,
+          }),
+        }).finally(() => {
+          // Navigate to next page
+          const params = new URLSearchParams(window.location.search);
+          params.set("page", page + 1);
+          window.location.search = params.toString();
+        });
+      }, refreshDelay);
+    }
+
+    const trackSession = (itemId, openedOnPage, openedAt, closedAt, pageLeftAt, durationMs) => {
+      if (!userId) return;
+      const payload = {
+        user_id: userId,
+        item_id: itemId,
+        page: openedOnPage,
+        opened_at: openedAt.toISOString(),
+        closed_at: closedAt.toISOString(),
+        page_left_at: pageLeftAt.toISOString(),
+        duration_ms: durationMs,
+      };
+      fetch("/api/track", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).catch(() => console.warn("Tracking request failed"));
+    };
+
+    const flushMouseBuffer = (useBeacon = false) => {
+      if (!userId || mouseBuffer.length === 0) return;
+      const payload = {
+        user_id: userId,
+        page: page,
+        samples: mouseBuffer.splice(0, mouseBuffer.length),
+      };
+      const body = JSON.stringify(payload);
+      if (useBeacon && navigator.sendBeacon) {
+        const blob = new Blob([body], { type: "application/json" });
+        navigator.sendBeacon("/api/track_mouse", blob);
+        return;
+      }
+      fetch("/api/track_mouse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      }).catch(() => {});
+    };
+
+    const handleMouseMove = (event) => {
+      if (!userId) return;
+      const now = Date.now();
+      if (now - lastMouseSampleAt < MOUSE_SAMPLE_INTERVAL) return;
+      lastMouseSampleAt = now;
+      const rawTarget = event.target;
+      const trackedTarget = rawTarget?.closest?.("[data-track-id]") || rawTarget;
+      const zoneEl = rawTarget?.closest?.("[data-track-zone]");
+      const cardEl = rawTarget?.closest?.("[data-track-ancestor]");
+      const cardId = cardEl?.getAttribute?.("data-story-id") || "";
+      const rect = cardEl?.getBoundingClientRect?.();
+      mouseBuffer.push({
+        t: now,
+        x: Math.round(event.clientX),
+        y: Math.round(event.clientY),
+        page_x: Math.round(event.pageX),
+        page_y: Math.round(event.pageY),
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        cid: cardId,
+        z: zoneEl?.getAttribute?.("data-track-zone") || "",
+        tag: trackedTarget?.tagName || "",
+        tid: trackedTarget?.id || trackedTarget?.getAttribute?.("data-track-id") || "",
+        cls: trackedTarget?.className || "",
+        txt: cardId,
+        bx: rect ? Math.round(rect.left) : null,
+        by: rect ? Math.round(rect.top) : null,
+        bw: rect ? Math.round(rect.width) : null,
+        bh: rect ? Math.round(rect.height) : null,
+      });
+      if (mouseBuffer.length >= MOUSE_BATCH_SIZE) {
+        flushMouseBuffer();
+      }
+    };
+
+    const closeModal = () => {
+      if (openSession) {
+        const closedAt = new Date();
+        const durationMs = closedAt - openSession.openedAt;
+        trackSession(
+          openSession.itemId,
+          openSession.openedOnPage,
+          openSession.openedAt,
+          closedAt,
+          closedAt,
+          durationMs
+        );
+        openSession = null;
+      }
+      modal.classList.remove("open");
+      // Clear any persisted state when manually closing
+      sessionStorage.removeItem(MODAL_STORAGE_KEY);
+    };
+
+    document.querySelectorAll("[data-story-id]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute("data-story-id");
+        const summary = btn.getAttribute("data-story-summary") || "";
+        const headline = btn.parentElement.querySelector("h2")?.textContent || "Headline";
+        openSession = { itemId: id, openedAt: new Date(), openedOnPage: page };
+        modalTitle.textContent = headline;
+        modalBody.textContent = summary;
+        modal.classList.add("open");
+      });
+    });
+
+    closeBtn.addEventListener("click", () => closeModal());
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeModal();
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeModal();
+    });
+    window.addEventListener("mousemove", handleMouseMove, { passive: true });
+    setInterval(() => flushMouseBuffer(), MOUSE_FLUSH_INTERVAL);
+
+    window.addEventListener("beforeunload", () => {
+      // Don't send beacon if auto-refreshing (modal will persist to next page)
+      if (isAutoRefreshing && openSession) {
+        return;
+      }
+      flushMouseBuffer(true);
+      // Manual navigation or tab close - send tracking
+      if (openSession) {
+        const closedAt = new Date();
+        const durationMs = closedAt - openSession.openedAt;
+        const payload = {
+          user_id: userId,
+          item_id: openSession.itemId,
+          page: openSession.openedOnPage,
+          opened_at: openSession.openedAt.toISOString(),
+          closed_at: closedAt.toISOString(),
+          page_left_at: closedAt.toISOString(),
+          duration_ms: durationMs,
+        };
+        const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+        navigator.sendBeacon("/api/track", blob);
+      }
+    });
+  </script>
+</body>
+</html>

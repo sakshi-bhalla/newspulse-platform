@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+.claude/
+.env
+
+# Study feeds: keep out of the repo
+data/private/
